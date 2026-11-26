@@ -1,26 +1,37 @@
 #!/bin/bash
+set -euo pipefail
+
 echo -e "\n[STAGE] Prepare environment"
-sudo apt-get update
-sudo apt-get install -y tar xz-utils qemu shunit2
-if [ docker info > /dev/null 2>&1 ]; then
-    systemctl start docker
-    echo "starting docker..."
-fi
+sudo apt-get -o DPkg::Lock::Timeout=300 update
+sudo apt-get -o DPkg::Lock::Timeout=300 install -y \
+    tar xz-utils qemu shunit2 python3-venv
 
-if [ which eulerpublisher > /dev/null 2>&1 ]; then
-    sudo pip3 uninstall -y eulerpublisher > /dev/null 2>&1
-fi
+VENV="$PWD/.venv-ep"
+rm -rf "$VENV"
+python3 -m venv "$VENV"
+PY="$VENV/bin/python"
+"$PY" -m pip install --upgrade pip
 
+echo -e "\n[STAGE] Install eulerpublisher"
 rm -rf eulerpublisher
 git clone https://gitcode.com/openeuler/eulerpublisher.git
 cd eulerpublisher
-pip3 uninstall -y eulerpublisher > /dev/null 2>&1 || true
-rm -rf /usr/local/lib/python3.*/site-packages/eulerpublisher*
-pip3 install -r ./requirements.txt > /dev/null 2>&1
-pip3 install . > /dev/null 2>&1
 
-set -e
-# update list
+"$PY" -m pip install -r ./requirements.txt
+"$PY" -m pip install .
+"$PY" -c 'import click, requests, bs4, eulerpublisher' \
+    || { echo "ERROR: venv 内依赖 import 失败" >&2; exit 1; }
+
+export PATH="$VENV/bin:$PATH"
+command -v eulerpublisher > /dev/null \
+    || { echo "ERROR: venv 内找不到 eulerpublisher CLI" >&2; exit 1; }
+eulerpublisher container base --help > /dev/null \
+    || { echo "ERROR: venv 内 eulerpublisher CLI 无法加载" >&2; exit 1; }
+
+if ! sudo docker info > /dev/null 2>&1; then
+    echo "WARNING: docker 当前不可用，后续由 eulerpublisher 尝试启动" >&2
+fi
+
 VERSIONS=(
     "20.03-LTS-SP4"
     "22.03-LTS"
@@ -30,13 +41,14 @@ VERSIONS=(
     "24.03-LTS-SP1"
     "24.03-LTS-SP2"
     "24.03-LTS-SP3"
+    "24.03-LTS-SP4"
+    "24.03-LTS-SP5"
 )
 
-# publish updates
 echo -e "\n[STAGE] Publish images"
-sudo -E python3 update/container/base/update.py "${VERSIONS[@]}"
+sudo -E env "PATH=$VENV/bin:$PATH" \
+    "$PY" update/container/base/update.py "${VERSIONS[@]}"
 
-# clear cache
 echo -e "\n[STAGE] Clear cache"
 rm -rf /tmp/eulerpublisher/
 exit 0
